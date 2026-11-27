@@ -1,0 +1,196 @@
+import os
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+#--- MASTER FILE CONFIGURATION ---
+sample_name = r'sample_name'                                        # this will need to be indicated to specify filename if running standalone
+# Point this to the folder where your master file lives
+#  MASTER_DIR = r"C:\Users\.....\sample_name"                       # This was actually set in Master_file_creator which in my notebook was back to back with this script
+#  MASTER_FILE_NAME = "sample_name_Compiled_Analysis_Master.xlsx"   # By setting a wildcard early, we can substitute below with curly brackets in Master_file_creator
+
+filename= {file_name}
+#  MASTER_DIR = fr"C:\Users\user.......\{Sample_name}"
+MASTER_FILE_NAME = fr"{Sample_name}_Compiled_Analysis_Master.xlsx"
+MASTER_PATH = os.path.join(OUTPUT_FOLDER, MASTER_FILE_NAME)
+mirror_folder = r"P:\Seagate\Backup\John\documents\Graduate School\Research\Python data"
+
+# Global Constants
+EPSILON_0 = 8.854187817e-12  
+DEFAULT_THICKNESS_MM = 1.0  
+DEFAULT_AREA_CM2 = 0.25
+DEFAULT_Temperature_C = 25    
+
+# Dictionary to hold data arrays in memory
+plot_data_store = {}
+
+# Load the entire Excel file to read tab names
+excel_file = pd.ExcelFile(MASTER_PATH)
+# INSPECT THE NOTEBOOK STRUCTURE---Housekeeping tools are at the bottom of the notebook.  This is helpful for checkinng notebook setup
+xl_file = pd.ExcelFile(MASTER_OUTPUT_FILE)
+
+print(f"--- ALL TABS IN MASTER WORKBOOK ({len(xl_file.sheet_names)} TOTAL) ---")
+for index, sheet in enumerate(xl_file.sheet_names, start=1):
+    print(f"Tab {index:02d}: {sheet}")
+
+### Read Master Notebook automatically
+
+for sheet_name in excel_file.sheet_names:
+    # Skip any default overview sheets if you happen to make them later
+    if "Summary" in sheet_name or "Readme" in sheet_name:
+        continue
+        
+    # Read the specific tab
+    df = pd.read_excel(MASTER_PATH, sheet_name=sheet_name)
+    
+    # Check geometry entries on this page
+    t_mm = df.at[0, "Sample_Thickness_mm"] if "Sample_Thickness_mm" in df.columns else np.nan
+    if pd.isna(t_mm) or t_mm == "": t_mm = DEFAULT_THICKNESS_MM
+        
+    a_cm2 = df.at[0, "Sample_Area_cm2"] if "Sample_Area_cm2" in df.columns else np.nan
+    if pd.isna(a_cm2) or a_cm2 == "": a_cm2 = DEFAULT_AREA_CM2
+        
+    t = float(t_mm) / 1000.0  
+    a = float(a_cm2) / 10000.0 
+    
+    # Extract core arrays
+    freq = df["Frequency (Hz)"].to_numpy()
+    z_real = df["Z Real (Ohms)"].to_numpy()
+    z_imag = df["Z Imag (Ohms)"].to_numpy()
+    
+    # Math transformations
+    denom = z_real**2 + z_imag**2
+    y_real = z_real / denom
+    y_imag = -z_imag / denom
+    
+    omega = 2 * np.pi * freq
+    c_0 = (EPSILON_0 * a) / t
+    
+    eps_real = y_imag / (omega * c_0)
+    eps_imag = y_real / (omega * c_0)
+    
+    eps_denom = eps_real**2 + eps_imag**2
+    m_imag = eps_imag / eps_denom
+    
+    # Save results under the exact name of the Excel page tab
+    plot_data_store[sheet_name] = {
+        "freq": freq, "z_real": z_real, "z_imag": z_imag,
+        "y_real": y_real, "y_imag": y_imag, "m_imag": m_imag,
+        "phase_deg": np.degrees(np.arctan2(z_imag, z_real))
+    }
+
+print(f"Successfully loaded and calculated {len(plot_data_store)} pages from the master notebook. Ready to plot.")
+
+### Plot characterizatoin graphs
+
+import matplotlib.ticker as ticker
+#  import numpy as np
+
+# ===========================================================================
+# --- INDEPENDENT VIEWPORT SWITCHBOARD ---
+# ===========================================================================
+# Set to True for manual control (uses LIMITS below) 
+# Set to False for automatic scaling (fits all data perfectly)
+MANUAL_NYQUIST    = False
+MANUAL_BODE_M     = False
+MANUAL_PHASE      = False
+MANUAL_ADMITTANCE = False
+
+# Define your strict view boundaries here (xmin, xmax, ymin, ymax)
+LIMITS_P1 = (0, 15000000, 0, 15000000)   # Plot 1: Nyquist limits
+LIMITS_P2 = (1, 1e7, 0, 0.5)           # Plot 2: Bode M'' limits
+LIMITS_P3 = (1, 1e7, -90, 0)           # Plot 3: Bode Phase limits
+LIMITS_P4 = (0, 0.05, 0, 0.05)         # Plot 4: Admittance space limits
+
+# --- AXIS DECIMAL STRING FORMATTER ---
+DECIMAL_FORMAT = '%.2e'
+
+# Initialize Canvas
+fig, axs = plt.subplots(2, 2, figsize=(14, 10))
+plt.subplots_adjust(wspace=0.3, hspace=0.3)
+
+# Plot lines directly out of memory using the tab names as labels
+for sheet_label, data in plot_data_store.items():
+    axs[0, 0].plot(data["z_real"], -data["z_imag"], 'o-', markersize=3, label=sheet_label)
+    axs[0, 1].plot(data["freq"], data["m_imag"], 's-', markersize=3, label=sheet_label)
+    axs[1, 0].plot(data["freq"], data["phase_deg"], '^-', markersize=3, label=sheet_label)
+    axs[1, 1].plot(data["y_real"], data["y_imag"], 'd-', markersize=3, label=sheet_label)
+
+
+# --- PANEL 1: NYQUIST CUSTOMIZATION ---
+axs[0, 0].set_title("Nyquist Plot")
+axs[0, 0].set_xlabel("Z' (Ohms)")
+axs[0, 0].set_ylabel("-Z'' (Ohms)")
+axs[0, 0].grid(True)
+
+if MANUAL_NYQUIST:
+    axs[0, 0].set_xlim(LIMITS_P1[0], LIMITS_P1[1])
+    axs[0, 0].set_ylim(LIMITS_P1[2], LIMITS_P1[3])
+    
+    tick_spacing = 500000
+    nyquist_ticks = np.arange(LIMITS_P1[0], LIMITS_P1[1] + 1, tick_spacing) 
+    axs[0, 0].set_xticks(nyquist_ticks)                                    
+    axs[0, 0].set_yticks(nyquist_ticks)
+
+def scientific_superscript_formatter(x, pos):
+    if x == 0:
+        return "0"  
+    exponent = int(np.floor(np.log10(abs(x))))
+    coefficient = x / (10**exponent)
+    rounded_coef = int(round(coefficient))
+    if rounded_coef == 10:
+        rounded_coef = 1
+        exponent += 1
+    return f"${rounded_coef} \\times 10^{{{exponent}}}$"
+
+axs[0, 0].xaxis.set_major_formatter(ticker.FuncFormatter(scientific_superscript_formatter))
+axs[0, 0].yaxis.set_major_formatter(ticker.FuncFormatter(scientific_superscript_formatter))
+
+
+# --- PANEL 2: BODE MODULUS CUSTOMIZATION ---
+axs[0, 1].set_title("Bode Modulus Spectrum")
+axs[0, 1].set_xlabel("Frequency (Hz)")
+axs[0, 1].set_ylabel("M''")
+axs[0, 1].grid(True)
+axs[0, 1].set_xscale('log')
+
+if MANUAL_BODE_M:
+    axs[0, 1].set_xlim(LIMITS_P2[0], LIMITS_P2[1])
+    axs[0, 1].set_ylim(LIMITS_P2[2], LIMITS_P2[3])
+axs[0, 1].yaxis.set_major_formatter(ticker.FormatStrFormatter(DECIMAL_FORMAT))
+
+
+# --- PANEL 3: PHASE CUSTOMIZATION ---
+axs[1, 0].set_title("Phase Spectrum")
+axs[1, 0].set_xlabel("Frequency (Hz)")
+axs[1, 0].set_ylabel("Phase (deg)")
+axs[1, 0].grid(True)
+axs[1, 0].set_xscale('log')
+
+if MANUAL_PHASE:
+    axs[1, 0].set_xlim(LIMITS_P3[0], LIMITS_P3[1])
+    axs[1, 0].set_ylim(LIMITS_P3[2], LIMITS_P3[3])
+axs[1, 0].yaxis.set_major_formatter(ticker.FormatStrFormatter('%.1f'))
+
+
+# --- PANEL 4: ADMITTANCE CUSTOMIZATION ---
+axs[1, 1].set_title("Admittance Plot")
+axs[1, 1].set_xlabel("Y' (S)")
+axs[1, 1].set_ylabel("Y'' (S)")
+axs[1, 1].grid(True)
+
+if MANUAL_ADMITTANCE:
+    axs[1, 1].set_xlim(LIMITS_P4[0], LIMITS_P4[1])
+    axs[1, 1].set_ylim(LIMITS_P4[2], LIMITS_P4[3])
+axs[1, 1].xaxis.set_major_formatter(ticker.FormatStrFormatter(DECIMAL_FORMAT))
+axs[1, 1].yaxis.set_major_formatter(ticker.FormatStrFormatter(DECIMAL_FORMAT))
+
+
+# Unified Legend Placement
+lines, labels = axs[0, 0].get_legend_handles_labels()
+fig.legend(lines, labels, loc='center right', bbox_to_anchor=(1.18, 0.5))
+
+fig.savefig(os.path.join(OUTPUT_FOLDER, fr"{Sample_name}_characterization.png"), dpi=300, bbox_inches='tight')
+fig.savefig(os.path.join(OUTPUT_FOLDER, fr"{Sample_name} _characterization.pdf"), bbox_inches='tight')
+fig.savefig(os.path.join(mirror_folder, fr"{Sample_name} _characterization.png"), dpi=300, bbox_inches='tight')
+
+plt.show()
