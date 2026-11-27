@@ -1,0 +1,156 @@
+# Create a master Excel file in this step.
+import os
+import numpy as np
+import pandas as pd
+# Step 2 
+Sample_name = r"sample_name"  # copy or type in sample name here.  This is based on your file folder name (see original step, (Export_to_XLSX
+
+# --- CONFIGURE YOUR PATHS (Added 'fr' so braces work with backslashes!) ---
+INPUT_FOLDER = fr"C:\Users\John\Documents\scripting\Working_Excel_Files\{Sample_name}"
+MASTER_OUTPUT_FILE = fr"C:\Users\John\Documents\scripting\Working_Excel_Files\{Sample_name}\Output\{Sample_name}_Compiled_Analysis_Master.xlsx"
+# Standard rule: Extract the folder path out of the file path so we don't make a fake folder
+OUTPUT_FOLDER = os.path.dirname(MASTER_OUTPUT_FILE)
+os.makedirs(OUTPUT_FOLDER, exist_ok=True)  # creates output directory if it does not exist
+
+EPSILON_0 = 8.854187817e-12  # Permittivity of free space (F/m)
+# Create a master Excel writer object to compile everything into one workbook
+with pd.ExcelWriter(MASTER_OUTPUT_FILE, engine="openpyxl") as writer:
+    files_processed = 0
+
+    # List all files in the folder and filter for Excel files
+    all_files = [f for f in os.listdir(INPUT_FOLDER) if f.endswith(".xlsx")]
+
+    # Skip our own output file if it already exists in the same folder
+    output_filename = os.path.basename(MASTER_OUTPUT_FILE)
+    excel_files = [f for f in all_files if f != output_filename]
+
+    print(f"Found {len(excel_files)} files to process in: {INPUT_FOLDER}\n")
+
+    for file_name in excel_files:
+        file_path = os.path.join(INPUT_FOLDER, file_name)
+        print(f"Processing: {file_name}...")
+
+        # Load the file you manually edited
+        df = pd.read_excel(file_path)
+
+        # --- EUROPEAN COMMA SAFETY NET ---
+        # If your laptop saved thickness, area, or temp as text strings with commas,
+        # this safely cleans them into Python-readable numbers inline.
+        for col in [
+            "Sample_Thickness_mm",
+            "Sample_Area_cm2",
+            "Temperature_C",
+        ]:
+            if col in df.columns:
+                df[col] = (
+                    df[col]
+                    .astype(str)
+                    .str.replace(",", ".")
+                    .str.strip()
+                )
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+
+        # Extract values from the first row
+        thickness_mm = df.at[0, "Sample_Thickness_mm"]
+        area_cm2 = df.at[0, "Sample_Area_cm2"]
+
+        # Safely grab temperature if it exists, default to NaN if blank or missing
+        temp_c = (
+            df.at[0, "Temperature_C"]
+            if "Temperature_C" in df.columns
+            else np.nan
+        )
+
+        if pd.isna(thickness_mm) or pd.isna(area_cm2):
+            print(
+                f"  -> Skipping {file_name}: Missing Thickness or Area in row 1."
+            )
+            continue
+
+        # Convert dimensions to SI units for calculations
+        t = float(thickness_mm) / 1000.0  # mm to meters
+        a = float(area_cm2) / 10000.0  # cm^2 to m^2
+
+        # Pull core columns out as vectorized numpy arrays
+        freq = df["Frequency (Hz)"].to_numpy()
+        z_real = df["Z Real (Ohms)"].to_numpy()
+
+        z_imag = df["Z Imag (Ohms)"].to_numpy()
+
+        # --- VECTORIZED MATH ENGINE ---
+        z_mag = np.sqrt(z_real**2 + z_imag**2)
+        phase_rad = np.arctan2(z_imag, z_real)
+        phase_deg = np.arcsin(z_imag / z_mag) * (180 / np.pi)
+        tan_delta = np.abs(z_real / z_imag)
+
+        denom = z_real**2 + z_imag**2
+        y_real = z_real / denom
+        y_imag = -z_imag / denom
+        y_mag = 1.0 / z_mag
+
+        omega = 2 * np.pi * freq
+        geom_factor = t / a
+        c_0 = (EPSILON_0 * a) / t
+
+        sigma_real = y_real * geom_factor
+        sigma_imag = y_imag * geom_factor
+        sigma_mag = y_mag * geom_factor
+
+        eps_real = y_imag / (omega * c_0)
+        eps_imag = y_real / (omega * c_0)
+        eps_mag = np.sqrt(eps_real**2 + eps_imag**2)
+
+        eps_denom = eps_real**2 + eps_imag**2
+        m_real = eps_real / eps_denom
+        m_imag = eps_imag / eps_denom
+        m_mag = 1.0 / eps_mag
+
+        # --- RE-INSERT FIXED DATA & DIMENSIONS INTO COLUMNS ---
+        # Storing these parameter columns allows you to map rows cleanly later
+        # We broadcast the single value down to match the data length
+        param_thickness = np.full(len(freq), thickness_mm)
+        param_area = np.full(len(freq), area_cm2)
+        param_temp = np.full(len(freq), temp_c)
+
+        # Build out the final high-fidelity matrix
+        final_df = pd.DataFrame({
+            "Frequency (Hz)": freq,
+            "Sample_Thickness_mm": param_thickness,
+            "Sample_Area_cm2": param_area,
+            "Temperature_C": param_temp,
+            "Z Real (Ohms)": z_real,
+            "Z Imag (Ohms)": z_imag,
+            "Z Magnitude (Ohms)": z_mag,
+            "Phase (Degrees)": phase_deg,
+            "Phase (Radians)": phase_rad,
+            "Tan Delta": tan_delta,
+            "Y Real (S)": y_real,
+            "Y Imag (S)": y_imag,
+            "Y Magnitude (S)": y_mag,
+            "Conductivity Real (S/m)": sigma_real,
+            "Conductivity Imag (S/m)": sigma_imag,
+            "Conductivity Magnitude (S/m)": sigma_mag,
+            "Permittivity Real (eps')": eps_real,
+            "Permittivity Imag (eps'')": eps_imag,
+            "Permittivity Magnitude": eps_mag,
+            "Modulus Real (M')": m_real,
+            "Modulus Imag (M'')": m_imag,
+            "Modulus Magnitude": m_mag,
+        })
+
+        # Generate a clean, short sheet name using the filename (max 31 characters for Excel)
+        #  sheet_name = os.path.splitext(file_name)[0]
+        #  sheet_name = sheet_name.replace("_working", "")[:31]
+
+        # Save this specific dataset as a new tab in the master workbook
+        final_df.to_excel(writer, sheet_name=sheet_name, index=False)
+        files_processed += 1
+        print(f"  -> Successfully added to sheet: '{sheet_name}'")
+
+    if files_processed > 0:
+        print(
+            f"\n Done! Compiled {files_processed} datasets into: {MASTER_OUTPUT_FILE}"
+        )
+    else:
+        print("\n No valid files were processed.")
+
