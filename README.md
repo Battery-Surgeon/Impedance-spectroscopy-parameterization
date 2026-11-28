@@ -7,4 +7,9 @@ should simplify data management if not using python, and also reduces any calcul
 
 Originally this was written to extract from Solartron 1260 legacy instrumentation, but has shown adaptable to other hardware such as Parstat and NOVO.
 
-Once data is exported to XLSX, other scripts were weritten to manage the data in different ways for the various types of plots for full parameterization.
+Once data is exported to XLSX, other scripts were weritten to manage the data in different ways for the various types of plots for full parameterization.d
+
+For scripts 2-9, they were designed to manually go through the steps in order.  That is, data accumulated in script 2 will be used in later scripts.  Data in script 3 will be used later, and so on.  By the time you get into script 4-9, these will pull on the data stored in excel spreadsheets in earlier steps.
+
+Perhaps this has the potention to become a singular package, instead of compartmentalized and specializesd (and perhaps buggy) script.
+
